@@ -1,0 +1,22 @@
+# approach 3: Multi-Diagnostic Deep Network
+model:
+  global_len:    2001
+  local_len:     201
+  branch_dim:    128
+  scalar_in_dim: 7
+  scalar_dim:    64
+  attn_heads:    4
+  attn_layers:   2
+  dropout:       0.2
+  hidden_dim:    256
+
+training:
+  epochs:       120
+  batch_size:   48
+  lr:           0.0008
+  weight_decay: 0.0001
+  patience:     20
+  loss:         focal
+  focal_gamma:  2.0
+  focal_alpha:  0.25
+  seed:         42

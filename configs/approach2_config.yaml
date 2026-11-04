@@ -1,0 +1,23 @@
+# approach 2: Hybrid CNN-Transformer
+model:
+  global_len:   2001
+  local_len:    201
+  d_model:      128
+  n_heads:      8
+  n_layers:     4
+  d_ff:         256
+  cnn_layers_g: 4
+  cnn_layers_l: 2
+  dropout:      0.1
+  hidden_dim:   128
+
+training:
+  epochs:       100
+  batch_size:   64
+  lr:           0.0005
+  weight_decay: 0.0001
+  patience:     15
+  loss:         focal
+  focal_gamma:  2.0
+  focal_alpha:  0.25
+  seed:         42
