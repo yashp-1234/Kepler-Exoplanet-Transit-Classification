@@ -9,8 +9,6 @@ Yashraj Patel · Aneesha Patel · Prasad Patare · Jefferey Tao · Aarav Dev
 
 Automated classification of Kepler Threshold Crossing Events (TCEs) as **planet candidates** or **false positives** using three progressively sophisticated deep learning approaches.
 
-We compare against published benchmarks (AstroNet: AUC ~0.988, ExoMiner: AUC ~0.990) with the goal of surpassing them.
-
 ---
 
 ## Repository Structure
