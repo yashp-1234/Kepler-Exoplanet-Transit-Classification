@@ -1,233 +1,218 @@
-# ============================================================
-# download_data.py
-# Downloads Kepler KOI cumulative catalog and light curves
-# directly from NASA Exoplanet Archive and STScI Archive.
-# ============================================================
+"""Download exactly the Kepler stars listed in a DR25 manifest.
 
-import os
-import re
-import sys
-import time
+Each quarter FITS file is cached under ``RAW_DIR/<kepid>/fits`` and stitched
+arrays (including SAP_QUALITY) are written beside it for preprocessing.
+"""
+
+from __future__ import annotations
+
+import argparse
 import io
 import logging
-import requests
+import os
+import re
+import shutil
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Iterable
+
 import numpy as np
 import pandas as pd
-from pathlib import Path
-from tqdm import tqdm
+import requests
 from astropy.io import fits
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_random_exponential
+from tqdm import tqdm
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)]
-)
-log = logging.getLogger(__name__)
-
-# ── Paths ────────────────────────────────────────────────────
+LOG = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR     = PROJECT_ROOT / "data"
-RAW_DIR      = DATA_DIR / "raw"
-KOI_CSV      = DATA_DIR / "kepler_koi_table.csv"
-FILTERED_CSV = DATA_DIR / "kepler_koi_filtered.csv"
-
-RAW_DIR.mkdir(parents=True, exist_ok=True)
-
-# ── NASA Exoplanet Archive TAP Query ─────────────────────────
-KOI_TAP_URL = (
-    "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?query="
-    "select+kepid,kepoi_name,kepler_name,koi_disposition,koi_pdisposition,"
-    "koi_period,koi_time0bk,koi_duration,koi_depth,koi_model_snr,"
-    "koi_prad,koi_sma,koi_incl,koi_teq,koi_steff,koi_slogg,koi_srad"
-    "+from+cumulative&format=csv"
-)
-
+DEFAULT_MANIFEST = PROJECT_ROOT / "data" / "dr25_final_manifest.csv"
+DEFAULT_RAW_DIR = PROJECT_ROOT / "data" / "raw_dr25"
 ARCHIVE_BASE = "https://archive.stsci.edu/missions/kepler/lightcurves"
 
 
-def download_koi_table(force: bool = False) -> pd.DataFrame:
-    """Download cumulative KOI catalog from NASA Exoplanet Archive."""
-    if KOI_CSV.exists() and not force:
-        log.info(f"KOI catalog already exists at {KOI_CSV}. Loading...")
-        df = pd.read_csv(KOI_CSV, low_memory=False)
-        log.info(f"Loaded {len(df):,} KOIs.")
-        return df
-
-    log.info("Downloading Kepler Cumulative KOI table from NASA Exoplanet Archive...")
-    resp = requests.get(KOI_TAP_URL, timeout=120)
-    resp.raise_for_status()
-    with open(KOI_CSV, "wb") as f:
-        f.write(resp.content)
-    log.info(f"Saved KOI catalog to {KOI_CSV}")
-
-    df = pd.read_csv(KOI_CSV, low_memory=False)
-    log.info(f"Downloaded {len(df):,} KOIs.")
-    return df
-
-
-def filter_koi_table(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Filter and prepare binary labels:
-    1 = Planet Candidate / Confirmed
-    0 = False Positive
-    """
-    # Exclude rows with missing period, transit epoch, or duration
-    valid = df.dropna(subset=["koi_period", "koi_time0bk", "koi_duration", "koi_pdisposition"]).copy()
-    
-    # Binary label: CANDIDATE / CONFIRMED -> 1, FALSE POSITIVE -> 0
-    valid["label"] = (valid["koi_pdisposition"] == "CANDIDATE").astype(int)
-
-    # Standardize column names for preprocessing pipeline
-    valid["period"]   = valid["koi_period"]
-    valid["t0"]       = valid["koi_time0bk"]
-    valid["duration"] = valid["koi_duration"]  # in hours
-
-    log.info(f"Filtered to {len(valid):,} valid targets.")
-    log.info(f"  Planet Candidates: {(valid['label'] == 1).sum():,}")
-    log.info(f"  False Positives:   {(valid['label'] == 0).sum():,}")
-    return valid
-
-
-def fetch_star_lightcurve(kepid: int) -> tuple:
-    """
-    Download and stitch all Kepler quarters for a given kepid
-    directly from STScI archive.
-    """
-    kid_str = f"{kepid:09d}"
-    prefix = kid_str[:4]
-    folder_url = f"{ARCHIVE_BASE}/{prefix}/{kid_str}/"
-
-    r = requests.get(folder_url, timeout=30)
-    if r.status_code != 200:
-        return None, None, None, None, None
-
-    # Find all long cadence lightcurve FITS files
-    files = re.findall(r'href=[\"\'](kplr[0-9\-]+_llc\.fits)[\"\']', r.text)
-    if not files:
-        return None, None, None, None, None
-
-    all_times = []
-    all_fluxes = []
-    all_errs = []
-    all_cent1 = []
-    all_cent2 = []
-
-    for fname in sorted(files):
-        try:
-            f_resp = requests.get(folder_url + fname, timeout=30)
-            if f_resp.status_code != 200:
-                continue
-            with fits.open(io.BytesIO(f_resp.content)) as hdul:
-                data = hdul[1].data
-                time_arr = data["TIME"]
-                # Prefer PDCSAP_FLUX (corrected), fallback to SAP_FLUX
-                flux_arr = data["PDCSAP_FLUX"] if "PDCSAP_FLUX" in data.names else data["SAP_FLUX"]
-                err_arr = data["PDCSAP_FLUX_ERR"] if "PDCSAP_FLUX_ERR" in data.names else data["SAP_FLUX_ERR"]
-                
-                # Centroid columns for diagnostic checks
-                c1 = data["MOM_CENTR1"] if "MOM_CENTR1" in data.names else np.zeros_like(time_arr)
-                c2 = data["MOM_CENTR2"] if "MOM_CENTR2" in data.names else np.zeros_like(time_arr)
-
-                # Filter valid points
-                mask = np.isfinite(time_arr) & np.isfinite(flux_arr) & (flux_arr > 0)
-                if mask.sum() > 0:
-                    # Median normalize per quarter to stitch seamlessly
-                    q_med = np.median(flux_arr[mask])
-                    if q_med > 0:
-                        all_times.append(time_arr[mask].astype(np.float32))
-                        all_fluxes.append((flux_arr[mask] / q_med).astype(np.float32))
-                        all_errs.append((err_arr[mask] / q_med).astype(np.float32))
-                        all_cent1.append(c1[mask].astype(np.float32))
-                        all_cent2.append(c2[mask].astype(np.float32))
-        except Exception:
-            continue
-
-    if not all_times:
-        return None, None, None, None, None
-
-    time_full  = np.concatenate(all_times)
-    flux_full  = np.concatenate(all_fluxes)
-    err_full   = np.concatenate(all_errs)
-    cent1_full = np.concatenate(all_cent1)
-    cent2_full = np.concatenate(all_cent2)
-
-    # Sort by time
-    order = np.argsort(time_full)
-    return (
-        time_full[order],
-        flux_full[order],
-        err_full[order],
-        cent1_full[order],
-        cent2_full[order]
+def setup_logging(debug: bool = False) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if debug else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
     )
 
 
-def download_one_star(kid: int) -> bool:
-    """Download single star lightcurve and save to disk."""
-    out_dir = RAW_DIR / str(kid)
-    if out_dir.exists() and (out_dir / "time.npy").exists():
+def load_manifest(path: Path) -> pd.DataFrame:
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Manifest not found: {path}")
+    frame = pd.read_csv(path)
+    if "kepid" not in frame.columns:
+        raise ValueError("Manifest must contain a 'kepid' column")
+    numeric = pd.to_numeric(frame["kepid"], errors="coerce")
+    if numeric.isna().any() or (numeric <= 0).any() or (numeric % 1 != 0).any():
+        raise ValueError("Manifest contains invalid KepIDs")
+    frame = frame.copy()
+    frame["kepid"] = numeric.astype(np.int64)
+    if "tce_pl_num" in frame.columns and frame.duplicated(["kepid", "tce_pl_num"]).any():
+        raise ValueError("Manifest contains duplicate TCE rows")
+    return frame
+
+
+def ordered_unique_kepids(frame: pd.DataFrame) -> list[int]:
+    """Return KepIDs in first-occurrence manifest order."""
+    return [int(value) for value in frame["kepid"].drop_duplicates().tolist()]
+
+
+class ArchiveClient:
+    def __init__(self, attempts: int = 5, base_delay: float = 2.0, max_delay: float = 60.0):
+        self.session = requests.Session()
+        self.attempts = attempts
+        self.base_delay = base_delay
+        self.max_delay = max_delay
+
+    def get(self, url: str) -> bytes:
+        @retry(
+            retry=retry_if_exception_type(requests.RequestException),
+            stop=stop_after_attempt(self.attempts),
+            wait=wait_random_exponential(multiplier=self.base_delay, max=self.max_delay),
+            reraise=True,
+        )
+        def request() -> bytes:
+            response = self.session.get(url, timeout=120)
+            response.raise_for_status()
+            return response.content
+
+        return request()
+
+
+def list_fits_files(kepid: int, client: ArchiveClient) -> tuple[str, list[str]]:
+    kid = f"{kepid:09d}"
+    folder_url = f"{ARCHIVE_BASE}/{kid[:4]}/{kid}/"
+    html = client.get(folder_url).decode("utf-8", errors="replace")
+    names = sorted(set(re.findall(r'href=["\'](kplr[0-9\-]+_llc\.fits)["\']', html)))
+    if not names:
+        raise FileNotFoundError(f"No long-cadence FITS files listed for KepID {kepid}")
+    return folder_url, names
+
+
+def _extract_quarter(payload: bytes) -> dict[str, np.ndarray]:
+    with fits.open(io.BytesIO(payload), memmap=False) as hdul:
+        data = hdul[1].data
+        names = set(data.names)
+        flux_name = "PDCSAP_FLUX" if "PDCSAP_FLUX" in names else "SAP_FLUX"
+        error_name = "PDCSAP_FLUX_ERR" if "PDCSAP_FLUX_ERR" in names else "SAP_FLUX_ERR"
+        time = np.asarray(data["TIME"], dtype=np.float64)
+        flux = np.asarray(data[flux_name], dtype=np.float64)
+        error = np.asarray(data[error_name], dtype=np.float64)
+        quality = np.asarray(data["SAP_QUALITY"], dtype=np.int64) if "SAP_QUALITY" in names else np.zeros(len(time), dtype=np.int64)
+        cent1 = np.asarray(data["MOM_CENTR1"], dtype=np.float64) if "MOM_CENTR1" in names else np.full(len(time), np.nan)
+        cent2 = np.asarray(data["MOM_CENTR2"], dtype=np.float64) if "MOM_CENTR2" in names else np.full(len(time), np.nan)
+    valid = np.isfinite(time) & np.isfinite(flux) & np.isfinite(error) & (flux > 0)
+    if not valid.any():
+        raise ValueError("FITS file contains no usable cadences")
+    median = float(np.nanmedian(flux[valid]))
+    if not np.isfinite(median) or median <= 0:
+        raise ValueError("Invalid quarter flux median")
+    return {
+        "time": time[valid], "flux": flux[valid] / median,
+        "flux_err": error[valid] / median, "quality": quality[valid],
+        "cent1": cent1[valid], "cent2": cent2[valid],
+    }
+
+
+def download_one_star(kepid: int, raw_dir: Path, client: ArchiveClient, force: bool = False) -> bool:
+    star_dir = Path(raw_dir) / str(kepid)
+    required = [star_dir / f"{name}.npy" for name in ("time", "flux", "flux_err", "quality", "cent1", "cent2")]
+    if all(path.exists() for path in required) and not force:
         return True
+    fits_dir = star_dir / "fits"
+    fits_dir.mkdir(parents=True, exist_ok=True)
+    folder_url, names = list_fits_files(kepid, client)
+    quarters: list[dict[str, np.ndarray]] = []
+    for name in names:
+        destination = fits_dir / name
+        if destination.exists() and not force:
+            payload = destination.read_bytes()
+        else:
+            payload = client.get(folder_url + name)
+            temporary = destination.with_suffix(".fits.part")
+            temporary.write_bytes(payload)
+            os.replace(temporary, destination)
+        try:
+            quarters.append(_extract_quarter(payload))
+        except (OSError, ValueError) as exc:
+            LOG.warning("Skipping unusable %s for KepID %s: %s", name, kepid, exc)
+    if not quarters:
+        raise RuntimeError(f"No usable quarters for KepID {kepid}")
+    stitched = {key: np.concatenate([quarter[key] for quarter in quarters]) for key in quarters[0]}
+    order = np.argsort(stitched["time"], kind="stable")
+    for key, values in stitched.items():
+        np.save(star_dir / f"{key}.npy", values[order])
+    return True
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        t, f, e, c1, c2 = fetch_star_lightcurve(kid)
-        if t is not None and len(t) > 100:
-            np.save(out_dir / "time.npy",     t)
-            np.save(out_dir / "flux.npy",     f)
-            np.save(out_dir / "flux_err.npy", e)
-            np.save(out_dir / "cent1.npy",    c1)
-            np.save(out_dir / "cent2.npy",    c2)
-            return True
-    except Exception:
-        pass
-    return False
 
+def download_light_curves(
+    kepids: Iterable[int], raw_dir: Path, *, workers: int = 8, force: bool = False,
+    attempts: int = 5, base_delay: float = 2.0, max_delay: float = 60.0,
+) -> list[int]:
+    ordered = [int(value) for value in kepids]
+    failures: list[int] = []
 
-def download_light_curves(df: pd.DataFrame, max_stars: int = 500, workers: int = 8) -> None:
-    """Download and cache light curves concurrently using a ThreadPoolExecutor."""
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    unique_kepids = df["kepid"].unique()[:max_stars]
-    log.info(f"Downloading stitched light curves for {len(unique_kepids):,} unique Kepler stars using {workers} worker threads...")
-
-    success_count = 0
-    failed = []
+    def job(kepid: int) -> bool:
+        return download_one_star(
+            kepid, raw_dir, ArchiveClient(attempts, base_delay, max_delay), force=force
+        )
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        future_to_kid = {executor.submit(download_one_star, kid): kid for kid in unique_kepids}
-        with tqdm(total=len(unique_kepids), desc="Downloading Kepler Light Curves") as pbar:
-            for future in as_completed(future_to_kid):
-                kid = future_to_kid[future]
-                try:
-                    ok = future.result()
-                    if ok:
-                        success_count += 1
-                    else:
-                        failed.append(kid)
-                except Exception:
-                    failed.append(kid)
-                pbar.update(1)
+        futures = {executor.submit(job, kepid): kepid for kepid in ordered}
+        for future in tqdm(as_completed(futures), total=len(futures), desc="Kepler stars"):
+            kepid = futures[future]
+            try:
+                future.result()
+            except Exception as exc:
+                LOG.error("KepID %s failed: %s", kepid, exc)
+                failures.append(kepid)
+    return failures
 
-    log.info(f"Light curves download complete: {success_count} succeeded, {len(failed)} failed.")
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
+    parser.add_argument("--max-stars", type=int, help="Optional development-only prefix limit")
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--min-free-gb", type=float, default=50.0)
+    parser.add_argument("--max-retries", type=int, default=5)
+    parser.add_argument("--base-backoff", type=float, default=2.0)
+    parser.add_argument("--max-backoff", type=float, default=60.0)
+    parser.add_argument("--confirm-download", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--debug", action="store_true")
+    return parser
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup_logging(args.debug)
+    if not args.confirm_download:
+        raise SystemExit("FITS download requires --confirm-download")
+    args.raw_dir.mkdir(parents=True, exist_ok=True)
+    free_gib = shutil.disk_usage(args.raw_dir).free / (1024 ** 3)
+    if free_gib < args.min_free_gb:
+        raise RuntimeError(f"Only {free_gib:.1f} GiB free; {args.min_free_gb:.1f} GiB required")
+    kepids = ordered_unique_kepids(load_manifest(args.manifest))
+    if args.max_stars is not None:
+        if args.max_stars <= 0:
+            raise ValueError("--max-stars must be positive")
+        kepids = kepids[: args.max_stars]
+    failures = download_light_curves(
+        kepids, args.raw_dir, workers=args.workers, force=args.force,
+        attempts=args.max_retries, base_delay=args.base_backoff, max_delay=args.max_backoff,
+    )
+    summary = args.raw_dir / "download_failures.txt"
+    summary.write_text("\n".join(map(str, failures)) + ("\n" if failures else ""))
+    if failures:
+        LOG.error("%d/%d stars failed; see %s", len(failures), len(kepids), summary)
+        return 2
+    LOG.info("Downloaded all %d manifest stars", len(kepids))
+    return 0
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(description="Download Kepler KOI table and light curves")
-    parser.add_argument("--max-stars", type=int, default=500,
-                        help="Max number of unique stars to download")
-    parser.add_argument("--workers", type=int, default=8,
-                        help="Number of concurrent download threads (default: 8)")
-    parser.add_argument("--catalog-only", action="store_true",
-                        help="Only download and filter catalog")
-    parser.add_argument("--force", action="store_true",
-                        help="Force redownload")
-    args = parser.parse_args()
-
-    df = download_koi_table(force=args.force)
-    filtered = filter_koi_table(df)
-    filtered.to_csv(FILTERED_CSV, index=False)
-    log.info(f"Saved filtered KOI catalog to {FILTERED_CSV}")
-
-    if not args.catalog_only:
-        download_light_curves(filtered, max_stars=args.max_stars, workers=args.workers)
+    raise SystemExit(main())

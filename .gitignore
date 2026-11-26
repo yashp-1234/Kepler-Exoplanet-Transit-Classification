@@ -29,6 +29,19 @@ venv.bak/
 
 # Large raw astrophysical data (re-downloadable via download_data.py)
 data/raw/
+data/raw_dr25/
+data/processed/dr25_final/*
+!data/processed/dr25_final/preprocessing_summary.json
+!data/processed/dr25_final/preprocessing_failures.csv
+!data/processed/dr25_final/metadata.csv
+!data/processed/dr25_final/tce_ids.npy
+!data/processed/dr25_final/scalar_features.npy
+!data/processed/dr25_final/scalar_features.csv
+!data/processed/dr25_final/scalar_feature_names.json
+!data/processed/dr25_final/scalar_feature_audit.json
+!data/processed/dr25_final/split_seed42.npz
+!data/processed/dr25_final/split_seed42_summary.csv
+!data/processed/dr25_final/split_seed42_provenance.json
 data/cache/
 data/kepler_koi_table.csv
 data/dr25_tce_table.csv
@@ -49,5 +62,7 @@ Thumbs.db
 
 # Scratch & Logs
 *.log
+*.og.*
 scratch/
 tmp/
+data/processed/split_seed42.npz

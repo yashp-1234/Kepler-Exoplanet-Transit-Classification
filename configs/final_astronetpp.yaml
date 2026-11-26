@@ -1,0 +1,20 @@
+model:
+  global_len: 2001
+  local_len: 201
+  branch_dim: 256
+  hidden_dim: 256
+  dropout: 0.3
+  n_stages_g: 5
+  n_stages_l: 3
+
+training:
+  epochs: 100
+  batch_size: 64
+  lr: 0.001
+  weight_decay: 0.0001
+  patience: 15
+  loss: focal
+  focal_gamma: 2.0
+  focal_alpha: 0.875
+  eval_every: 1
+  split_seed: 42

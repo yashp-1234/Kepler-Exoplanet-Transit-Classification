@@ -8,7 +8,7 @@ import torch
 from sklearn.metrics import (
     roc_auc_score, average_precision_score,
     f1_score, precision_score, recall_score,
-    accuracy_score, confusion_matrix,
+    accuracy_score, balanced_accuracy_score, confusion_matrix,
     precision_recall_curve, roc_curve,
 )
 from typing import Dict, Tuple, Optional
@@ -24,8 +24,8 @@ def compute_metrics(
     Compute the full set of evaluation metrics.
 
     Returns dict with:
-      roc_auc, pr_auc, accuracy, precision, recall, f1,
-      confusion_matrix (tp, fp, tn, fn)
+      roc_auc, pr_auc, accuracy, balanced_accuracy, precision, recall, f1,
+      confusion_matrix (tp, fp, tn, fn), threshold
     """
     if probs_are_logits:
         probs = 1.0 / (1.0 + np.exp(-logits))   # sigmoid
@@ -43,6 +43,7 @@ def compute_metrics(
     except Exception:
         pr_auc = 0.0
     acc     = accuracy_score(labels, preds)
+    bal_acc = balanced_accuracy_score(labels, preds)
     prec    = precision_score(labels, preds, zero_division=0)
     rec     = recall_score(labels, preds, zero_division=0)
     f1      = f1_score(labels, preds, zero_division=0)
@@ -54,6 +55,7 @@ def compute_metrics(
         "roc_auc":   roc_auc,
         "pr_auc":    pr_auc,
         "accuracy":  acc,
+        "balanced_accuracy": float(bal_acc),
         "precision": prec,
         "recall":    rec,
         "f1":        f1,
@@ -91,6 +93,41 @@ def find_optimal_threshold(
             best_thresh = float(thresh)
 
     return best_thresh, best_val
+
+
+def select_threshold_on_validation(
+    val_labels: np.ndarray,
+    val_probs: np.ndarray,
+    test_labels: Optional[np.ndarray] = None,
+    metric: str = "f1",
+) -> Tuple[float, float]:
+    """
+    Select a classification threshold using validation labels only.
+
+    ``test_labels`` is accepted so callers can pass it explicitly, but it is
+    never used for threshold selection.
+    """
+    del test_labels  # never used; threshold selection is validation-only
+    return find_optimal_threshold(val_labels, val_probs, metric=metric)
+
+
+def extract_state_dict(checkpoint_obj):
+    """
+    Support both new checkpoint dictionaries and legacy raw state_dicts.
+    Returns (state_dict, meta_or_none).
+    """
+    if isinstance(checkpoint_obj, dict) and "model_state_dict" in checkpoint_obj:
+        return checkpoint_obj["model_state_dict"], checkpoint_obj
+    return checkpoint_obj, None
+
+
+def load_checkpoint_weights(path, map_location="cpu"):
+    """Load a checkpoint file and return (state_dict, meta_or_none)."""
+    try:
+        obj = torch.load(path, map_location=map_location, weights_only=False)
+    except TypeError:
+        obj = torch.load(path, map_location=map_location)
+    return extract_state_dict(obj)
 
 
 @torch.no_grad()

@@ -1,0 +1,15 @@
+# Midterm pilot: plain dual-view 1D CNN (approach 0)
+model:
+  global_len: 2001
+  local_len: 201
+  dropout: 0.3
+
+training:
+  epochs: 50
+  batch_size: 32
+  lr: 0.001
+  weight_decay: 0.0001
+  patience: 10
+  loss: bce
+  seed: 42
+  eval_every: 1

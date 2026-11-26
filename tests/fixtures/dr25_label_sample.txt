@@ -1,0 +1,9 @@
+kepid tce_pl_num period epoch duration disp not_transit_like stellar_eclipse centroid_offset ephemeris_match score
+100001 1 5.0 1.0 3.0 PC 0 0 0 0 0.95
+100002 1 7.0 2.0 4.0 FP 1 0 0 0 0.10
+100003 1 9.0 3.0 2.0 PC 0 0 0 0 0.90
+100004 1 11.0 4.0 5.0 FP 0 1 0 0 0.20
+100005 1 13.0 5.0 3.0 PC 0 0 0 0 0.85
+100006 1 15.0 6.0 4.0 FP 0 0 1 0 0.15
+100007 1 17.0 7.0 2.5 PC 0 0 0 0 0.92
+100008 1 19.0 8.0 3.5 FP 0 0 0 1 0.08

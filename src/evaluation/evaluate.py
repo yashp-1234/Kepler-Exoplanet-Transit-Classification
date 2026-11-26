@@ -19,7 +19,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from data.dataset import get_dataloaders
-from training.metrics import compute_metrics, find_optimal_threshold, evaluate_loader
+from training.metrics import (
+    compute_metrics,
+    find_optimal_threshold,
+    evaluate_loader,
+    load_checkpoint_weights,
+)
+from training.train import build_model, select_device
 import torch
 
 logging.basicConfig(level=logging.INFO,
@@ -38,22 +44,20 @@ BASELINES = {
 
 
 def load_model(approach: int, device: str, config: dict = None):
-    if approach == 1:
-        from models.approach1_cnn import build_approach1
-        model = build_approach1(config or {})
-    elif approach == 2:
-        from models.approach2_hybrid import build_approach2
-        model = build_approach2(config or {})
-    elif approach == 3:
-        from models.approach3_multiview import build_approach3
-        model = build_approach3(config or {})
-    else:
-        raise ValueError(f"Invalid approach: {approach}")
+    model = build_model(approach, config or {})
 
     ckpt = PROJECT_ROOT / "results" / "checkpoints" / f"approach{approach}_best.pt"
     if ckpt.exists():
-        model.load_state_dict(torch.load(ckpt, map_location=device))
-        log.info(f"Loaded checkpoint: {ckpt}")
+        state_dict, meta = load_checkpoint_weights(ckpt, map_location=device)
+        model.load_state_dict(state_dict)
+        if meta is not None:
+            log.info(
+                f"Loaded checkpoint dict: {ckpt} "
+                f"(best_epoch={meta.get('best_epoch')}, "
+                f"best_val_pr_auc={meta.get('best_val_pr_auc')})"
+            )
+        else:
+            log.info(f"Loaded legacy state_dict checkpoint: {ckpt}")
     else:
         log.warning(f"No checkpoint found for approach {approach} at {ckpt}")
     return model.to(device)
@@ -140,15 +144,7 @@ def plot_confusion_matrix(metrics: dict, approach_name: str, out_dir: Path):
 
 
 def run_evaluation(approaches=(1, 2, 3)):
-    device = "cpu"
-    if torch.cuda.is_available():
-        try:
-            t = torch.zeros(1, 1, 10, device="cuda")
-            conv = torch.nn.Conv1d(1, 1, 3).to("cuda")
-            _ = conv(t)
-            device = "cuda"
-        except Exception:
-            device = "cpu"
+    device = select_device("auto")
     processed_dir = PROJECT_ROOT / "data" / "processed"
     plots_dir     = PROJECT_ROOT / "results" / "plots"
     metrics_dir   = PROJECT_ROOT / "results" / "metrics"

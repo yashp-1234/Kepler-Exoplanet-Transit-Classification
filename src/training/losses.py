@@ -76,5 +76,7 @@ def get_loss_fn(name: str = "focal", **kwargs):
         return WeightedBCEWithLogitsLoss(
             pos_weight=kwargs.get("pos_weight", 8.0)
         )
+    elif name == "bce":
+        return nn.BCEWithLogitsLoss()
     else:
         raise ValueError(f"Unknown loss: {name}")
