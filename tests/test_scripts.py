@@ -12,7 +12,7 @@ def test_scripts_have_valid_syntax_and_help():
     scripts = (
         "prepare_final_dr25.sh", "run_final_experiments.sh", "lock_environment.sh",
         "tune_global_local.sh", "validate_top_configs.sh", "run_tuned_final.sh",
-        "run_remaining_midterm_models.sh",
+        "run_remaining_midterm_models.sh", "run_centroid_experiments.sh",
     )
     for name in scripts:
         assert subprocess.run(["bash", "-n", str(ROOT / "scripts" / name)]).returncode == 0
@@ -28,3 +28,4 @@ def test_execution_gates_reject_unconfirmed_runs():
     assert run("validate_top_configs.sh").returncode != 0
     assert run("run_tuned_final.sh").returncode != 0
     assert run("run_remaining_midterm_models.sh").returncode != 0
+    assert run("run_centroid_experiments.sh").returncode != 0

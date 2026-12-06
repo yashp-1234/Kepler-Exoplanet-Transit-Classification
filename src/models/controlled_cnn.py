@@ -20,9 +20,27 @@ VARIANT_VIEWS = {
         "global_view", "local_view", "secondary_view", "odd_view", "even_view",
         "scalar_features",
     ),
+    # Pixel-centroid ablations: phase-folded photocenter-shift views computed
+    # from the per-cadence MOM_CENTR1/2 pixel centroids.
+    "global_local_centroid": (
+        "global_view", "local_view", "centroid_global_view", "centroid_local_view",
+    ),
+    "all_views_scalar_centroid_cross_attn": (
+        "global_view", "local_view", "secondary_view", "odd_view", "even_view",
+        "scalar_features", "centroid_global_view", "centroid_local_view",
+    ),
 }
 
 PRIMARY_VIEWS = ("global_view", "local_view")
+CENTROID_VIEWS = ("centroid_global_view", "centroid_local_view")
+
+
+def variant_uses_scalars(variant: str) -> bool:
+    return "scalar_features" in VARIANT_VIEWS.get(variant, ())
+
+
+def variant_uses_centroids(variant: str) -> bool:
+    return any(name in VARIANT_VIEWS.get(variant, ()) for name in CENTROID_VIEWS)
 
 
 class Encoder1D(nn.Module):
@@ -77,6 +95,17 @@ class ControlledMultiViewCNN(nn.Module):
             )
             if "scalar_features" in self.views else None
         )
+        # Centroid shifts are a different physical quantity from flux, so they
+        # get their own encoders rather than sharing the flux weights.  They
+        # are only registered for centroid variants, leaving every earlier
+        # variant's parameters and initialization unchanged.
+        uses_centroids = variant_uses_centroids(variant)
+        self.centroid_global_encoder = (
+            Encoder1D((16, 32, 64, 128), feature_dim) if uses_centroids else None
+        )
+        self.centroid_local_encoder = (
+            Encoder1D((16, 32, 64), feature_dim) if uses_centroids else None
+        )
 
         if self.fusion == "cross_attention":
             self.cross_attn = nn.MultiheadAttention(
@@ -104,6 +133,14 @@ class ControlledMultiViewCNN(nn.Module):
             if self.scalar_encoder is None:
                 raise RuntimeError("Scalar encoder is unavailable for this model variant")
             return self.scalar_encoder(batch[name])
+        if name in CENTROID_VIEWS:
+            encoder = (
+                self.centroid_global_encoder if name == "centroid_global_view"
+                else self.centroid_local_encoder
+            )
+            if encoder is None:
+                raise RuntimeError("Centroid encoders are unavailable for this model variant")
+            return encoder(batch[name])
         encoder = self.global_encoder if name == "global_view" else self.diagnostic_encoder
         return encoder(batch[name])
 

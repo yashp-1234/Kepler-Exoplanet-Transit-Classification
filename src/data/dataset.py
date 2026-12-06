@@ -113,8 +113,19 @@ class MultiDiagnosticDataset(Dataset):
         }
 
 
+CENTROID_ARRAYS = {
+    "centroid_global_view": "centroid_global_views",
+    "centroid_local_view": "centroid_local_views",
+}
+
+
 class ControlledViewDataset(Dataset):
-    """All fixed-length views used by the controlled DR25 ablations."""
+    """All fixed-length views used by the controlled DR25 ablations.
+
+    Centroid views are attached only when present in ``arrays``; callers pass
+    them only for centroid variants so other variants draw exactly the same
+    augmentation noise as before the centroid views existed.
+    """
 
     def __init__(self, arrays: Dict[str, np.ndarray], labels: np.ndarray,
                  augment: bool = False):
@@ -125,6 +136,9 @@ class ControlledViewDataset(Dataset):
             "odd_view": torch.from_numpy(arrays["odd_views"]).float().unsqueeze(1),
             "even_view": torch.from_numpy(arrays["even_views"]).float().unsqueeze(1),
         }
+        for view_name, array_name in CENTROID_ARRAYS.items():
+            if array_name in arrays:
+                self.views[view_name] = torch.from_numpy(arrays[array_name]).float().unsqueeze(1)
         self.scalar_features = (
             torch.from_numpy(arrays["scalar_features"]).float()
             if "scalar_features" in arrays else None
@@ -337,6 +351,7 @@ def load_processed_data(processed_dir: Path) -> Dict[str, np.ndarray]:
     arrays = {}
     for name in ["global_views", "local_views", "secondary_views",
                   "odd_views", "even_views", "scalar_features",
+                  "centroid_global_views", "centroid_local_views",
                   "labels", "kepids"]:
         fpath = processed_dir / f"{name}.npy"
         if fpath.exists():
@@ -352,9 +367,13 @@ def get_dataloaders(
     seed: int = 42,
     split_seed: Optional[int] = None,
     use_weighted_sampler: Optional[bool] = None,
+    include_centroid: bool = False,
 ) -> Tuple[DataLoader, DataLoader, DataLoader]:
     """
-    Build train/val/test DataLoaders for a given approach (0, 1, 2, or 3).
+    Build train/val/test DataLoaders for a given approach (0, 1, 2, 3, or 4).
+
+    ``include_centroid`` (approach 4 only) adds the phase-folded centroid
+    views produced by ``src.data.enrich_dr25_centroids``.
     """
     processed_dir = Path(processed_dir)
     data = load_processed_data(processed_dir)
@@ -405,6 +424,15 @@ def get_dataloaders(
             arrays = {name: data[name][idx] for name in required}
             if "scalar_features" in data:
                 arrays["scalar_features"] = data["scalar_features"][idx]
+            if include_centroid:
+                missing = [name for name in CENTROID_ARRAYS.values() if name not in data]
+                if missing:
+                    raise ValueError(
+                        f"Centroid variants require processed arrays {missing}; run "
+                        "python -m src.data.enrich_dr25_centroids --confirm-preprocess"
+                    )
+                for name in CENTROID_ARRAYS.values():
+                    arrays[name] = data[name][idx]
             return ControlledViewDataset(arrays, labels[idx], augment=augment)
         raise ValueError(f"Invalid approach: {approach}")
 

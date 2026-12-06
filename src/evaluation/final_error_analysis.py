@@ -51,6 +51,51 @@ def _bootstrap_stars(frame: pd.DataFrame, repetitions: int, seed: int) -> pd.Dat
     return pd.DataFrame(rows)
 
 
+CENTROID_COMPARISON_RUNS = {
+    "locked_global_local": "tuned_global_local_a0875_g20_lr0001",
+    "global_local_centroid": "controlled_global_local_centroid",
+    "all_views_scalar_concat": "controlled_all_views_scalar",
+    "all_views_scalar_cross_attn": "controlled_all_views_scalar_cross_attn",
+    "all_views_scalar_centroid_cross_attn": "controlled_all_views_scalar_centroid_cross_attn",
+}
+
+
+def compare_centroid_offset_errors(
+    manifest: pd.DataFrame, results_dir: Path, output_dir: Path,
+) -> pd.DataFrame:
+    """Count false positives carrying each Robovetter flag, per model and seed.
+
+    The headline question for the pixel-centroid branch is whether it removes
+    the centroid-offset false positives that dominate the flux-only model's
+    errors.  Runs whose prediction files are absent are skipped.
+    """
+    rows = []
+    for model, run_name in CENTROID_COMPARISON_RUNS.items():
+        for model_seed in (42, 43, 44):
+            path = results_dir / f"seed{model_seed}" / "predictions" / f"{run_name}_test.npz"
+            if not path.is_file():
+                continue
+            prediction = np.load(path)
+            frame = manifest.iloc[prediction["test_indices"].astype(int)]
+            if not np.array_equal(frame.label.to_numpy(), prediction["labels"]):
+                raise ValueError(f"Prediction labels do not align for {run_name} seed {model_seed}")
+            false_positive = (frame.label.to_numpy() == 0) & (prediction["predictions"] == 1)
+            negatives = frame.label.to_numpy() == 0
+            row = {
+                "model": model, "run_name": run_name, "seed": model_seed,
+                "false_positives": int(false_positive.sum()),
+            }
+            for flag in FLAGS:
+                flagged = frame[flag].fillna(0).astype(bool).to_numpy()
+                row[f"{flag}_false_positives"] = int((false_positive & flagged).sum())
+                row[f"{flag}_negatives_in_test"] = int((negatives & flagged).sum())
+            rows.append(row)
+    result = pd.DataFrame(rows)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    result.to_csv(output_dir / "false_positives_by_flag_and_model.csv", index=False)
+    return result
+
+
 def analyze(manifest_path: Path, processed_dir: Path, results_dir: Path, output_dir: Path, repetitions: int, seed: int):
     manifest = pd.read_csv(manifest_path)
     arrays = {view: np.load(processed_dir / f"{view}_views.npy") for view in VIEWS}
@@ -141,6 +186,8 @@ def analyze(manifest_path: Path, processed_dir: Path, results_dir: Path, output_
                     **{flag: int(row[flag]) for flag in FLAGS},
                 })
     pd.DataFrame(effect_rows).to_csv(output_dir / "diagnostic_view_error_effects.csv", index=False)
+
+    compare_centroid_offset_errors(manifest, results_dir, output_dir)
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     for error_type, color in [("false_positive", "tab:red"), ("false_negative", "tab:blue")]:

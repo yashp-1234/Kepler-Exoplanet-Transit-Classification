@@ -33,6 +33,11 @@ from data.dataset import (
     load_processed_data,
     standardize_scalar_features,
 )
+from models.controlled_cnn import (
+    VARIANT_VIEWS,
+    variant_uses_centroids,
+    variant_uses_scalars,
+)
 from training.losses import get_loss_fn
 from training.metrics import (
     compute_metrics,
@@ -307,6 +312,7 @@ def train(
     log.info(f"Saved resolved configuration to {config_json_path}")
 
     # ── Data ─────────────────────────────────────────────────
+    variant = model_cfg.get("variant") if approach == 4 else None
     train_loader, val_loader, test_loader = get_dataloaders(
         processed_dir=processed_dir,
         approach=approach,
@@ -317,16 +323,21 @@ def train(
         use_weighted_sampler=(
             False if (approach == 4 or "final_dr25" in processed_dir.parts) else None
         ),
+        include_centroid=variant_uses_centroids(variant) if variant else False,
     )
 
     arrays = load_processed_data(processed_dir)
     split = get_or_create_split(
         processed_dir, arrays["kepids"], arrays["labels"], seed=split_seed
     )
-    if model_cfg.get("variant") in ("all_views_scalar", "all_views_scalar_cross_attn"):
+    if variant and variant_uses_centroids(variant):
+        audit_path = processed_dir / "centroid_audit.json"
+        if audit_path.is_file():
+            resolved_config["centroid_preprocessing"] = json.loads(audit_path.read_text())
+    if variant and variant_uses_scalars(variant):
         if "scalar_features" not in arrays:
             raise ValueError(
-                "all_views_scalar requires scalar_features.npy; run "
+                f"{variant} requires scalar_features.npy; run "
                 "python -m src.data.enrich_dr25_scalars first"
             )
         _, scalar_stats = standardize_scalar_features(
@@ -528,10 +539,7 @@ if __name__ == "__main__":
     parser.add_argument("--run-name", type=str, default=None)
     parser.add_argument(
         "--variant", type=str, default=None,
-        choices=[
-            "global_local", "global_local_secondary", "global_local_odd_even",
-            "all_views", "all_views_scalar", "all_views_scalar_cross_attn",
-    ],
+        choices=sorted(VARIANT_VIEWS),
     )
     parser.add_argument("--confirm-train", action="store_true")
     parser.add_argument(

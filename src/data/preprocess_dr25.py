@@ -149,6 +149,119 @@ def robust_finalize(view: np.ndarray, clip: float = 20.0) -> np.ndarray:
     return result
 
 
+def local_half_width(period: float, duration_hours: float) -> float:
+    """Half-width (in phase) of the local transit window: ±4 durations, clipped."""
+    duration_phase = (duration_hours / 24.0) / period
+    return float(np.clip(4.0 * duration_phase, 0.02, 0.25))
+
+
+# Kepler rolls 90 degrees every quarter, moving the target to a different CCD
+# module, so raw centroids jump by many pixels between quarters (and shift
+# slightly after each monthly downlink).  Detrend each contiguous segment
+# separately so these jumps never leak into the folded views.
+CENTROID_SEGMENT_GAP_DAYS = 0.5
+CENTROID_SEGMENT_JUMP_PIXELS = 1.0
+CENTROID_MIN_SEGMENT_OUT_OF_TRANSIT = 20
+
+
+def _centroid_segments(
+    time: np.ndarray, col: np.ndarray, row: np.ndarray, in_transit: np.ndarray,
+) -> list[np.ndarray]:
+    """Index arrays of contiguous runs split at time gaps and pixel jumps.
+
+    Pixel jumps are only considered between two out-of-transit cadences, so a
+    large genuine in-transit photocenter shift can never be mistaken for a
+    pointing jump (which would isolate and discard the transit).
+    """
+    jump = (
+        (np.abs(np.diff(col)) > CENTROID_SEGMENT_JUMP_PIXELS)
+        | (np.abs(np.diff(row)) > CENTROID_SEGMENT_JUMP_PIXELS)
+    ) & ~in_transit[:-1] & ~in_transit[1:]
+    breaks = (np.diff(time) > CENTROID_SEGMENT_GAP_DAYS) | jump
+    return np.split(np.arange(len(time)), np.flatnonzero(breaks) + 1)
+
+
+def centroid_shift_series(
+    time: np.ndarray, col: np.ndarray, row: np.ndarray,
+    period: float, epoch: float, duration_hours: float,
+) -> np.ndarray:
+    """Per-cadence photocenter displacement (pixels) from a transit-masked trend.
+
+    Each segment's column and row centroids are detrended with the same
+    transit-masked running median used for flux, so an in-transit photocenter
+    shift (the signature of a blended background eclipsing binary) survives.
+    The displacement magnitude ``hypot(d_col, d_row)`` is returned because it
+    is invariant to the quarterly 90-degree roll, which would otherwise flip
+    the sign of a per-axis shift between quarters and cancel it in the fold.
+    Cadences that cannot be detrended are NaN.
+    """
+    if period <= 0 or duration_hours <= 0:
+        raise ValueError("Period and duration must be positive")
+    result = np.full(len(time), np.nan, dtype=np.float64)
+    finite = np.flatnonzero(np.isfinite(time) & np.isfinite(col) & np.isfinite(row))
+    if len(finite) < CENTROID_MIN_SEGMENT_OUT_OF_TRANSIT:
+        return result
+    finite = finite[np.argsort(time[finite], kind="stable")]
+    t, c, r = time[finite], col[finite].astype(np.float64), row[finite].astype(np.float64)
+    in_transit = (
+        np.abs(centered_phase(t, period, epoch) * period) <= 1.5 * duration_hours / 24.0
+    )
+    window_days = max(3.0 * duration_hours / 24.0, 1.0)
+    for segment in _centroid_segments(t, c, r, in_transit):
+        seg_time = t[segment]
+        good = ~in_transit[segment]
+        if good.sum() < CENTROID_MIN_SEGMENT_OUT_OF_TRANSIT:
+            continue
+        cadence = float(np.median(np.diff(seg_time)))
+        if not np.isfinite(cadence) or cadence <= 0:
+            continue
+        n_good = int(good.sum())
+        kernel = max(5, int(round(window_days / cadence)))
+        kernel = min(kernel | 1, n_good - (1 - n_good % 2))
+        residuals = []
+        for values in (c[segment], r[segment]):
+            # Smooth the out-of-transit cadences only, then interpolate that
+            # trend across the masked window.  (Interpolating raw endpoint
+            # cadences instead leaves a noise-driven pedestal in the fold.)
+            trend_good = median_filter(values[good], size=max(kernel, 3), mode="nearest")
+            trend = np.interp(seg_time, seg_time[good], trend_good)
+            residuals.append(values - trend)
+        result[finite[segment]] = np.hypot(*residuals)
+    return result
+
+
+def construct_centroid_views(
+    arrays: dict[str, np.ndarray], period: float, epoch: float, duration: float,
+    keep_flagged: bool = False,
+) -> tuple[dict[str, np.ndarray], bool]:
+    """Global (2001-bin) and local (201-bin) phase-folded centroid-shift views.
+
+    Uses the same quality filter, phase convention, and local window as the
+    flux views.  Returns ``(views, available)``; when no usable centroid
+    cadences exist the views are all zeros, the same explicit
+    "no information" encoding used for empty secondary/odd/even views, so the
+    event is never dropped and the frozen row order is preserved.
+    """
+    arrays = apply_quality_filter(arrays, keep_flagged)
+    time = arrays["time"].astype(np.float64)
+    shift = centroid_shift_series(
+        time, arrays["cent1"], arrays["cent2"], period, epoch, duration,
+    )
+    available = int(np.isfinite(shift).sum()) >= CENTROID_MIN_SEGMENT_OUT_OF_TRANSIT
+    if not available:
+        return {
+            "centroid_global": np.zeros(2001, dtype=np.float32),
+            "centroid_local": np.zeros(201, dtype=np.float32),
+        }, False
+    phase = centered_phase(time, period, epoch)
+    half_width = local_half_width(period, duration)
+    raw_views = {
+        "centroid_global": bin_series(phase, shift, -0.5, 0.5, 2001),
+        "centroid_local": bin_series(phase, shift, -half_width, half_width, 201),
+    }
+    return {name: robust_finalize(view) for name, view in raw_views.items()}, True
+
+
 def construct_views(
     arrays: dict[str, np.ndarray], period: float, epoch: float, duration: float,
     keep_flagged: bool = False,
@@ -157,17 +270,16 @@ def construct_views(
     time = arrays["time"].astype(np.float64)
     flux = transit_safe_detrend(time, arrays["flux"].astype(np.float64), period, epoch, duration)
     phase = centered_phase(time, period, epoch)
-    duration_phase = (duration / 24.0) / period
-    local_half_width = float(np.clip(4.0 * duration_phase, 0.02, 0.25))
+    local_half_width_phase = local_half_width(period, duration)
     secondary_phase = ((phase - 0.5 + 0.5) % 1.0) - 0.5
     transit_number = np.rint((time - epoch) / period).astype(np.int64)
     odd, even = transit_number % 2 != 0, transit_number % 2 == 0
     raw_views = {
         "global": bin_series(phase, flux, -0.5, 0.5, 2001),
-        "local": bin_series(phase, flux, -local_half_width, local_half_width, 201),
-        "secondary": bin_series(secondary_phase, flux, -local_half_width, local_half_width, 201),
-        "odd": bin_series(phase[odd], flux[odd], -local_half_width, local_half_width, 201),
-        "even": bin_series(phase[even], flux[even], -local_half_width, local_half_width, 201),
+        "local": bin_series(phase, flux, -local_half_width_phase, local_half_width_phase, 201),
+        "secondary": bin_series(secondary_phase, flux, -local_half_width_phase, local_half_width_phase, 201),
+        "odd": bin_series(phase[odd], flux[odd], -local_half_width_phase, local_half_width_phase, 201),
+        "even": bin_series(phase[even], flux[even], -local_half_width_phase, local_half_width_phase, 201),
     }
     return {name: robust_finalize(view) for name, view in raw_views.items()}
 

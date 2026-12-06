@@ -41,6 +41,8 @@ and ExoMiner benchmarks.
 │   │   ├── download_data.py         # Download Cumulative KOI table + light curves
 │   │   ├── download_dr25.py         # Official Robovetter labels + deterministic manifest
 │   │   ├── preprocess_dr25.py       # Fixed DR25 views with quality filtering
+│   │   ├── enrich_dr25_scalars.py   # Seven catalog scalar features
+│   │   ├── enrich_dr25_centroids.py # Phase-folded pixel-centroid shift views
 │   │   ├── create_split.py          # Leakage-free KepID split
 │   │   ├── preprocess.py            # Phase-folding, binning, normalization
 │   │   └── dataset.py               # PyTorch Dataset & DataLoader classes
@@ -79,6 +81,7 @@ and ExoMiner benchmarks.
 │   ├── tune_global_local.sh
 │   ├── validate_top_configs.sh
 │   ├── run_tuned_final.sh
+│   ├── run_centroid_experiments.sh
 │   └── lock_environment.sh
 └── tests/
     └── test_midterm_pipeline.py
@@ -193,7 +196,58 @@ python -m src.evaluation.check_midterm_completion
 Do not regenerate the final paper or push the repository until the aggregate
 command reports no missing run/seed pairs and the full test suite passes.
 
-### 6. Midterm corrected pilot (legacy/provenance)
+### 6. Pixel-centroid views
+
+Robovetter-linked error analysis showed that most locked-model false positives
+carry the centroid-offset flag: a background eclipsing binary blended into the
+aperture moves the photocenter during "transit", which the 1D flux views cannot
+see. Each Kepler long-cadence cadence records a flux-weighted pixel centroid
+(`MOM_CENTR1` column, `MOM_CENTR2` row); the downloader already caches these as
+`cent1.npy`/`cent2.npy`, so no new download is needed.
+
+`src/data/enrich_dr25_centroids.py` turns them into two views per event, in the
+exact row order of the existing arrays:
+
+- the series is split into segments at time gaps (> 0.5 d) and at pixel jumps
+  (> 1 px) between out-of-transit cadences, because the quarterly 90-degree
+  roll puts the star on a different CCD each quarter (a large in-transit shift
+  is never treated as a jump);
+- each segment's column and row are detrended by a running median of the
+  out-of-transit cadences only (same window and transit mask as the flux
+  detrending), interpolated across the masked transit;
+- the per-cadence displacement magnitude `hypot(d_col, d_row)` is used because
+  it is invariant to the quarterly roll (a signed per-axis shift would flip
+  between quarters and cancel in the fold);
+- it is phase-folded and median-binned into `centroid_global_views.npy`
+  (2001 bins) and `centroid_local_views.npy` (201 bins, same window as the
+  local flux view), then robust-standardized like every other view.
+
+Events without usable centroids keep all-zero views (never dropped);
+`centroid_audit.json` reports how many, by label. Existing views, scalars, and
+`split_seed42.npz` are not modified, so all earlier runs stay reproducible.
+
+```bash
+bash scripts/prepare_final_dr25.sh --confirm-centroids   # needs data/raw_dr25
+bash scripts/run_centroid_experiments.sh --confirm-train --device auto
+python -m src.evaluation.final_error_analysis
+```
+
+New controlled variants (approach 4):
+
+| Variant | Inputs | Fusion |
+|---|---|---|
+| `global_local_centroid` | global + local flux, centroid global + local | concat |
+| `all_views_scalar_centroid_cross_attn` | five flux views, seven scalars, centroid global + local | cross-attention; centroid tokens join the context keys/values |
+
+Centroid views have their own encoders (not shared with flux). The runner also
+reproduces `all_views_scalar_cross_attn` with the same command if its metrics
+are missing. `final_error_analysis` writes
+`false_positives_by_flag_and_model.csv`, which counts centroid-offset false
+positives per model and seed to test whether the centroid branch removes them.
+`aggregate_seeds` reports the cross-attention and centroid runs whenever their
+metrics exist, but `--require-complete` still checks only the original runs.
+
+### 7. Midterm corrected pilot (legacy/provenance)
 
 This run uses the saved KepID group split, ordinary BCE with a weighted sampler, validation PR-AUC early stopping, and writes only under `results/midterm_pilot/seed42/`.
 
@@ -227,7 +281,7 @@ python src/evaluation/evaluate_midterm.py \
   --results-dir results/midterm_pilot/seed42
 ```
 
-### 7. Original three-approach training (legacy)
+### 8. Original three-approach training (legacy)
 
 ```bash
 python src/training/train.py --approach 1 --epochs 100
@@ -275,9 +329,12 @@ The midterm comparison also includes majority-class, logistic regression, and ra
 | All views + seven scalars | 0.8240 +/- 0.0398 | 0.9635 +/- 0.0012 | 0.9365 +/- 0.0118 | 0.8331 +/- 0.0219 | 0.7542 +/- 0.0681 | 0.6974 +/- 0.0387 | 0.7240 +/- 0.0451 |
 | AstroNet++ capacity comparison | 0.8120 +/- 0.0128 | 0.9464 +/- 0.0078 | 0.9383 +/- 0.0110 | 0.8652 +/- 0.0121 | 0.7341 +/- 0.0742 | 0.7692 +/- 0.0308 | 0.7492 +/- 0.0312 |
 | Pre-locked tuned global + local CNN | 0.8026 +/- 0.0068 | 0.9403 +/- 0.0026 | 0.9426 +/- 0.0083 | 0.8410 +/- 0.0178 | 0.7963 +/- 0.0757 | 0.7077 +/- 0.0462 | 0.7465 +/- 0.0231 |
+| All views + seven scalars (cross-attention) | 0.8636 +/- 0.0161 | 0.9674 +/- 0.0017 | 0.9518 +/- 0.0028 | 0.8551 +/- 0.0086 | 0.8475 +/- 0.0411 | 0.7282 +/- 0.0235 | 0.7825 +/- 0.0043 |
 
-Values are means across training seeds 42-44; `+/-` denotes sample standard
-deviation. These results characterize this documented subset and protocol; do
+The cross-attention row was added after the locked evaluation; its original
+training command was not recorded (`scripts/run_centroid_experiments.sh` now
+records one with focal alpha 0.875). Values are means across training seeds
+42-44; `+/-` denotes sample standard deviation. These results characterize this documented subset and protocol; do
 not claim that they outperform published systems evaluated on different data.
 
 The pre-locked tuned CNN remains the primary model because its hyperparameters
@@ -315,6 +372,7 @@ This writes `requirements-final-lock.txt` using `python -m pip freeze --all`.
 |---|---|
 | `--confirm-download` | Label and FITS network downloads only |
 | `--confirm-preprocess` | Full cached-data preprocessing only |
+| `--confirm-centroids` | Centroid views from cached data (`prepare_final_dr25.sh`) |
 | `--confirm-train` | Neural-network training only |
 
 The flags are independent. Confirming one stage does not authorize another.

@@ -1,6 +1,13 @@
 import numpy as np
 
-from src.data.preprocess_dr25 import apply_quality_filter, construct_views
+import pytest
+
+from src.data.preprocess_dr25 import (
+    apply_quality_filter,
+    centroid_shift_series,
+    construct_centroid_views,
+    construct_views,
+)
 
 
 def synthetic_arrays():
@@ -28,3 +35,96 @@ def test_quality_filter_drops_flagged_cadences():
     arrays["quality"][:100] = 1
     assert len(apply_quality_filter(arrays)["time"]) == len(arrays["time"]) - 100
     assert len(apply_quality_filter(arrays, keep_flagged=True)["time"]) == len(arrays["time"])
+
+
+PERIOD, EPOCH, DURATION_HOURS = 5.0, 1.0, 3.0
+
+
+def centroid_arrays(shift_pixels=0.0, quarter_jump=False, seed=0):
+    """Synthetic star with an optional in-transit photocenter shift.
+
+    Two "quarters" separated by a gap; in the second the spacecraft roll puts
+    the star on another CCD (large offset) and rotates the shift direction.
+    """
+    rng = np.random.default_rng(seed)
+    time = np.concatenate([np.arange(0, 90, 0.0204), np.arange(91, 181, 0.0204)])
+    second = time > 90.5
+    phase_days = ((time - EPOCH + 0.5 * PERIOD) % PERIOD) - 0.5 * PERIOD
+    in_transit = np.abs(phase_days) < 0.5 * DURATION_HOURS / 24.0
+    flux = 1.0 - 0.01 * in_transit + rng.normal(0, 2e-4, len(time))
+    col = 500.0 + 0.02 * np.sin(time / 9.0) + rng.normal(0, 1e-3, len(time))
+    row = 300.0 + 0.01 * time / 180 + rng.normal(0, 1e-3, len(time))
+    if quarter_jump:
+        col[second] += 412.0
+        row[second] -= 187.0
+    # Rotated shift direction between quarters.
+    col[in_transit & ~second] += shift_pixels
+    row[in_transit & second] -= shift_pixels
+    return {
+        "time": time, "flux": flux, "flux_err": np.full_like(time, 2e-4),
+        "quality": np.zeros(len(time), dtype=int), "cent1": col, "cent2": row,
+    }
+
+
+def local_center_peak(view):
+    center = len(view) // 2
+    return float(view[center - 5:center + 6].mean())
+
+
+def test_centroid_views_fixed_shape_and_finite():
+    views, available = construct_centroid_views(centroid_arrays(0.05), PERIOD, EPOCH, DURATION_HOURS)
+    assert available
+    assert views["centroid_global"].shape == (2001,)
+    assert views["centroid_local"].shape == (201,)
+    assert all(v.dtype == np.float32 and np.isfinite(v).all() for v in views.values())
+
+
+def test_in_transit_centroid_shift_is_detected_despite_quarter_roll():
+    shifted, _ = construct_centroid_views(
+        centroid_arrays(0.05, quarter_jump=True), PERIOD, EPOCH, DURATION_HOURS,
+    )
+    on_target, _ = construct_centroid_views(
+        centroid_arrays(0.0, quarter_jump=True), PERIOD, EPOCH, DURATION_HOURS,
+    )
+    assert local_center_peak(shifted["centroid_local"]) > 10.0
+    assert abs(local_center_peak(on_target["centroid_local"])) < 3.0
+
+
+def test_quarter_jumps_do_not_leak_into_shift_series():
+    arrays = centroid_arrays(0.0, quarter_jump=True)
+    shift = centroid_shift_series(
+        arrays["time"], arrays["cent1"], arrays["cent2"], PERIOD, EPOCH, DURATION_HOURS,
+    )
+    assert np.isfinite(shift).mean() > 0.99
+    # Residuals stay at the injected ~1e-3 px noise level, nowhere near the
+    # hundreds-of-pixels jump between quarters.
+    assert np.nanmax(shift) < 0.02
+
+
+def test_missing_centroids_give_explicit_empty_views():
+    arrays = centroid_arrays(0.05)
+    arrays["cent1"] = np.full_like(arrays["cent1"], np.nan)
+    views, available = construct_centroid_views(arrays, PERIOD, EPOCH, DURATION_HOURS)
+    assert not available
+    assert not views["centroid_global"].any() and not views["centroid_local"].any()
+
+
+def test_centroid_shift_rejects_invalid_ephemeris():
+    arrays = centroid_arrays()
+    with pytest.raises(ValueError):
+        centroid_shift_series(arrays["time"], arrays["cent1"], arrays["cent2"], 0.0, EPOCH, 3.0)
+
+
+def test_large_in_transit_shift_is_not_mistaken_for_a_pointing_jump():
+    # A > 1 px in-transit shift must survive rather than being split off as
+    # its own segment and discarded.
+    arrays = centroid_arrays(2.0, quarter_jump=True)
+    shift = centroid_shift_series(
+        arrays["time"], arrays["cent1"], arrays["cent2"], PERIOD, EPOCH, DURATION_HOURS,
+    )
+    phase_hours = np.abs(((arrays["time"] - EPOCH + 0.5 * PERIOD) % PERIOD) - 0.5 * PERIOD) * 24
+    in_transit = phase_hours < 0.4 * DURATION_HOURS
+    assert np.isfinite(shift[in_transit]).all()
+    assert np.median(shift[in_transit]) > 1.5
+    views, _ = construct_centroid_views(arrays, PERIOD, EPOCH, DURATION_HOURS)
+    assert local_center_peak(views["centroid_local"]) > 10.0

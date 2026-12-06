@@ -22,16 +22,33 @@ RUNS = {
     "dr25_astronetpp": ("AstroNet++ capacity comparison", "global + local"),
     "tuned_global_local_a0875_g20_lr0001": ("Locked tuned CNN", "global + local"),
 }
+# Post-midterm extensions: aggregated whenever present, but never counted as
+# missing, so --require-complete keeps its original meaning.
+OPTIONAL_RUNS = {
+    "controlled_all_views_scalar_cross_attn": (
+        "Cross-attention fusion", "five views + seven scalars (cross-attention)",
+    ),
+    "controlled_global_local_centroid": (
+        "Controlled CNN + pixel centroid", "global + local + centroid global/local",
+    ),
+    "controlled_all_views_scalar_centroid_cross_attn": (
+        "Cross-attention fusion + pixel centroid",
+        "five views + seven scalars + centroid global/local (cross-attention)",
+    ),
+}
 
 
 def aggregate(results_dir: Path, output_dir: Path, require_complete: bool = False) -> pd.DataFrame:
     rows = []
     missing = []
-    for run_name, (display_name, input_type) in RUNS.items():
+    runs = [(name, info, True) for name, info in RUNS.items()]
+    runs += [(name, info, False) for name, info in OPTIONAL_RUNS.items()]
+    for run_name, (display_name, input_type), required in runs:
         for seed in (42, 43, 44):
             path = Path(results_dir) / f"seed{seed}" / "metrics" / f"{run_name}_test_metrics.json"
             if not path.is_file():
-                missing.append({"run_name": run_name, "seed": seed})
+                if required:
+                    missing.append({"run_name": run_name, "seed": seed})
                 continue
             payload = json.loads(path.read_text())
             rows.append({
