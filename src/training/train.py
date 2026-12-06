@@ -323,7 +323,7 @@ def train(
     split = get_or_create_split(
         processed_dir, arrays["kepids"], arrays["labels"], seed=split_seed
     )
-    if model_cfg.get("variant") == "all_views_scalar":
+    if model_cfg.get("variant") in ("all_views_scalar", "all_views_scalar_cross_attn"):
         if "scalar_features" not in arrays:
             raise ValueError(
                 "all_views_scalar requires scalar_features.npy; run "
@@ -530,8 +530,8 @@ if __name__ == "__main__":
         "--variant", type=str, default=None,
         choices=[
             "global_local", "global_local_secondary", "global_local_odd_even",
-            "all_views", "all_views_scalar",
-        ],
+            "all_views", "all_views_scalar", "all_views_scalar_cross_attn",
+    ],
     )
     parser.add_argument("--confirm-train", action="store_true")
     parser.add_argument(
