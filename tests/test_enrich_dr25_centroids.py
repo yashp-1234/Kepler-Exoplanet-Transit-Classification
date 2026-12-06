@@ -3,10 +3,10 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+from centroid_synthetic import DURATION_HOURS, EPOCH, PERIOD, centroid_arrays
 
 from src.data.dataset import get_dataloaders
 from src.data.enrich_dr25_centroids import build_centroid_products, main
-from tests.test_preprocess_dr25 import DURATION_HOURS, EPOCH, PERIOD, centroid_arrays
 
 
 def write_star(raw_dir, kepid, arrays):
