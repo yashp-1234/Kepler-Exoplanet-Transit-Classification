@@ -319,6 +319,7 @@ The midterm comparison also includes majority-class, logistic regression, and ra
 - `results/final_dr25/summary/` contains the controlled view-ablation results.
 - `results/final_dr25/tuning/` contains validation-only hyperparameter comparisons.
 - `results/final_dr25/tuned_final/` contains the locked three-seed final test results.
+- `results/final_dr25/original_cross_attn/` holds the original cross-attention run's per-seed metrics and histories (training settings not recorded), kept beside the recorded rerun.
 - `results/final_dr25/seedXX/` holds per-seed metrics, training histories, test predictions, and resolved configs for the pixel-centroid follow-up (see below). Its `tuned_global_local_a0875_g20_lr0001_*` files are the 2026-12-07 retrain, not the original locked run.
 - Published AstroNet (2018) and ExoMiner (2022) numbers belong in literature discussion only. They must **not** be placed in the same results table, because they were evaluated on different data.
 
@@ -371,9 +372,11 @@ comparison is like for like.
 | All views + seven scalars + centroid (cross-attention) | 0.8907 +/- 0.0029 | 0.9664 +/- 0.0025 | 0.9615 +/- 0.0037 | 0.8872 +/- 0.0197 | 0.8793 +/- 0.0545 | 0.7897 +/- 0.0470 | 0.8302 +/- 0.0135 |
 
 The retrained locked model is within run-to-run variation of the pre-locked
-row above (PR-AUC 0.7940 vs 0.8026). An earlier cross-attention run, whose
-training command was not recorded, reported PR-AUC 0.8636 +/- 0.0161 and
-F1 0.7825 +/- 0.0043; its metric files were replaced by this recorded rerun.
+row above (PR-AUC 0.7940 vs 0.8026). The original cross-attention run (Aarav
+Dev, commit `29211bb`), whose training settings were not recorded, reported
+PR-AUC 0.8636 +/- 0.0161 and F1 0.7825 +/- 0.0043. Its metric files are kept
+unchanged in `results/final_dr25/original_cross_attn/`; the table above uses the
+recorded rerun of the same architecture so every row shares identical settings.
 
 False positives on the test set (from
 `results/final_dr25/final_analysis/false_positives_by_flag_and_model.csv`;
