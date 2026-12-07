@@ -194,6 +194,13 @@ def centroid_shift_series(
     is invariant to the quarterly 90-degree roll, which would otherwise flip
     the sign of a per-axis shift between quarters and cancel it in the fold.
     Cadences that cannot be detrended are NaN.
+
+    Some Robovetter false positives have ephemerides whose predicted transit
+    windows cover nearly the whole light curve, leaving too few out-of-transit
+    cadences to detrend against.  Marking those events unavailable would make
+    "empty centroid view" a label shortcut, so (exactly like the flux
+    detrending) they fall back to an unmasked running-median trend.  Events
+    with enough out-of-transit cadences are unaffected by the fallback.
     """
     if period <= 0 or duration_hours <= 0:
         raise ValueError("Period and duration must be positive")
@@ -207,6 +214,20 @@ def centroid_shift_series(
         np.abs(centered_phase(t, period, epoch) * period) <= 1.5 * duration_hours / 24.0
     )
     window_days = max(3.0 * duration_hours / 24.0, 1.0)
+    _detrend_centroid_segments(result, finite, t, c, r, in_transit, window_days)
+    if np.isfinite(result).sum() < CENTROID_MIN_SEGMENT_OUT_OF_TRANSIT:
+        LOG.debug("Predicted transits cover the centroid series; using unmasked trend")
+        result[:] = np.nan
+        _detrend_centroid_segments(
+            result, finite, t, c, r, np.zeros_like(in_transit), window_days,
+        )
+    return result
+
+
+def _detrend_centroid_segments(
+    result: np.ndarray, finite: np.ndarray, t: np.ndarray, c: np.ndarray, r: np.ndarray,
+    in_transit: np.ndarray, window_days: float,
+) -> None:
     for segment in _centroid_segments(t, c, r, in_transit):
         seg_time = t[segment]
         good = ~in_transit[segment]
@@ -227,7 +248,6 @@ def centroid_shift_series(
             trend = np.interp(seg_time, seg_time[good], trend_good)
             residuals.append(values - trend)
         result[finite[segment]] = np.hypot(*residuals)
-    return result
 
 
 def construct_centroid_views(

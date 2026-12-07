@@ -101,3 +101,31 @@ def test_large_in_transit_shift_is_not_mistaken_for_a_pointing_jump():
     assert np.median(shift[in_transit]) > 1.5
     views, _ = construct_centroid_views(arrays, PERIOD, EPOCH, DURATION_HOURS)
     assert local_center_peak(views["centroid_local"]) > 10.0
+
+
+def test_ephemeris_covering_whole_light_curve_still_gets_centroid_views():
+    # Some Robovetter false positives have transit windows (±1.5 durations)
+    # wider than the period.  Their centroid views must not be empty, or an
+    # all-zero view would become a false-positive label shortcut.
+    arrays = centroid_arrays(quarter_jump=True)
+    period, duration_hours = 0.5, 10.0  # mask ±15 h on a 12 h period
+    shift = centroid_shift_series(
+        arrays["time"], arrays["cent1"], arrays["cent2"], period, EPOCH, duration_hours,
+    )
+    assert np.isfinite(shift).mean() > 0.99
+    assert np.nanmax(shift) < 0.02  # quarter jump still handled per segment
+    views, available = construct_centroid_views(arrays, period, EPOCH, duration_hours)
+    assert available
+    assert all(np.isfinite(view).all() and view.any() for view in views.values())
+
+
+def test_unmasked_fallback_does_not_change_normal_events():
+    arrays = centroid_arrays(0.05, quarter_jump=True)
+    shift = centroid_shift_series(
+        arrays["time"], arrays["cent1"], arrays["cent2"], PERIOD, EPOCH, DURATION_HOURS,
+    )
+    phase_days = ((arrays["time"] - EPOCH + 0.5 * PERIOD) % PERIOD) - 0.5 * PERIOD
+    in_transit = np.abs(phase_days) < 0.5 * DURATION_HOURS / 24.0
+    # Masked detrending keeps the full in-transit shift (an unmasked median
+    # would absorb part of it).
+    assert np.nanmedian(shift[in_transit]) > 0.04
