@@ -1,0 +1,78 @@
+{
+  "model": {
+    "variant": "global_local_centroid",
+    "feature_dim": 64,
+    "hidden_dim": 128,
+    "dropout": 0.3
+  },
+  "training": {
+    "epochs": 100,
+    "batch_size": 64,
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "patience": 15,
+    "loss": "focal",
+    "focal_gamma": 2.0,
+    "focal_alpha": 0.875,
+    "seed": 42,
+    "split_seed": 42,
+    "eval_every": 1,
+    "num_workers": 0,
+    "device": "cuda",
+    "approach": 4,
+    "yaml_training": {
+      "epochs": 100,
+      "batch_size": 64,
+      "lr": 0.001,
+      "weight_decay": 0.0001,
+      "patience": 15,
+      "loss": "focal",
+      "focal_gamma": 2.0,
+      "focal_alpha": 0.875,
+      "eval_every": 1,
+      "split_seed": 42
+    },
+    "device_resolved": "cuda"
+  },
+  "yaml": {
+    "model": {
+      "variant": "global_local",
+      "feature_dim": 64,
+      "hidden_dim": 128,
+      "dropout": 0.3
+    },
+    "training": {
+      "epochs": 100,
+      "batch_size": 64,
+      "lr": 0.001,
+      "weight_decay": 0.0001,
+      "patience": 15,
+      "loss": "focal",
+      "focal_gamma": 2.0,
+      "focal_alpha": 0.875,
+      "eval_every": 1,
+      "split_seed": 42
+    }
+  },
+  "config_path": "configs/final_tuned_global_local.yaml",
+  "processed_dir": "data/processed/dr25_final",
+  "results_dir": "results/final_dr25/seed42",
+  "centroid_preprocessing": {
+    "events": 3810,
+    "available_events": 3810,
+    "unavailable_events": 0,
+    "unavailable_by_label": {
+      "planet_candidate": 0,
+      "false_positive": 0
+    },
+    "unavailable_reasons": {},
+    "source_columns": {
+      "cent1": "MOM_CENTR1 (column)",
+      "cent2": "MOM_CENTR2 (row)"
+    },
+    "quantity": "hypot(d_col, d_row) photocenter displacement from a per-segment transit-masked running median, phase-folded and median-binned, then robust (median/MAD) standardized per view",
+    "quality_filter": "SAP_QUALITY == 0",
+    "row_order": "identical to metadata.csv and the existing *_views.npy arrays",
+    "unavailable_encoding": "all-zero view"
+  }
+}

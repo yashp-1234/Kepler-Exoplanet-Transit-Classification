@@ -222,8 +222,14 @@ exact row order of the existing arrays:
   (2001 bins) and `centroid_local_views.npy` (201 bins, same window as the
   local flux view), then robust-standardized like every other view.
 
-Events without usable centroids keep all-zero views (never dropped);
-`centroid_audit.json` reports how many, by label. Existing views, scalars, and
+Some Robovetter false positives have ephemerides whose predicted transit
+windows (+/- 1.5 durations) cover the whole orbit, leaving no out-of-transit
+cadences; like the flux detrending, these fall back to an unmasked running
+median. (Without this, 149 events, all false positives, got empty views, which
+would have made an all-zero centroid view a label shortcut.) Events without usable
+centroids keep all-zero views (never dropped); `centroid_audit.json` reports
+how many, by label. On the DR25 subset every event (3,810 of 3,810) has
+centroid views. Existing views, scalars, and
 `split_seed42.npz` are not modified, so all earlier runs stay reproducible.
 
 ```bash
@@ -313,6 +319,7 @@ The midterm comparison also includes majority-class, logistic regression, and ra
 - `results/final_dr25/summary/` contains the controlled view-ablation results.
 - `results/final_dr25/tuning/` contains validation-only hyperparameter comparisons.
 - `results/final_dr25/tuned_final/` contains the locked three-seed final test results.
+- `results/final_dr25/seedXX/` holds per-seed metrics, training histories, test predictions, and resolved configs for the pixel-centroid follow-up (see below). Its `tuned_global_local_a0875_g20_lr0001_*` files are the 2026-12-07 retrain, not the original locked run.
 - Published AstroNet (2018) and ExoMiner (2022) numbers belong in literature discussion only. They must **not** be placed in the same results table, because they were evaluated on different data.
 
 ### Final DR25 results
@@ -329,12 +336,9 @@ The midterm comparison also includes majority-class, logistic regression, and ra
 | All views + seven scalars | 0.8240 +/- 0.0398 | 0.9635 +/- 0.0012 | 0.9365 +/- 0.0118 | 0.8331 +/- 0.0219 | 0.7542 +/- 0.0681 | 0.6974 +/- 0.0387 | 0.7240 +/- 0.0451 |
 | AstroNet++ capacity comparison | 0.8120 +/- 0.0128 | 0.9464 +/- 0.0078 | 0.9383 +/- 0.0110 | 0.8652 +/- 0.0121 | 0.7341 +/- 0.0742 | 0.7692 +/- 0.0308 | 0.7492 +/- 0.0312 |
 | Pre-locked tuned global + local CNN | 0.8026 +/- 0.0068 | 0.9403 +/- 0.0026 | 0.9426 +/- 0.0083 | 0.8410 +/- 0.0178 | 0.7963 +/- 0.0757 | 0.7077 +/- 0.0462 | 0.7465 +/- 0.0231 |
-| All views + seven scalars (cross-attention) | 0.8636 +/- 0.0161 | 0.9674 +/- 0.0017 | 0.9518 +/- 0.0028 | 0.8551 +/- 0.0086 | 0.8475 +/- 0.0411 | 0.7282 +/- 0.0235 | 0.7825 +/- 0.0043 |
 
-The cross-attention row was added after the locked evaluation; its original
-training command was not recorded (`scripts/run_centroid_experiments.sh` now
-records one with focal alpha 0.875). Values are means across training seeds
-42-44; `+/-` denotes sample standard deviation. These results characterize this documented subset and protocol; do
+Values are means across training seeds 42-44; `+/-` denotes sample standard
+deviation. These results characterize this documented subset and protocol; do
 not claim that they outperform published systems evaluated on different data.
 
 The pre-locked tuned CNN remains the primary model because its hyperparameters
@@ -347,6 +351,48 @@ flags accounted for 6/8, 13/20, and 6/9 false positives across those seeds.
 The added diagnostic views corrected some reference-model errors but introduced
 more: all views corrected 29 and introduced 33, odd/even corrected 32 and
 introduced 40, and secondary corrected 28 and introduced 41.
+
+### Pixel-centroid follow-up (post-lock)
+
+These four models were trained together in one session (2026-12-07, Colab T4)
+on the rebuilt DR25 arrays (3,810 events, 2,000 stars, identical seed-42 split:
+546 test events, 65 planet candidates), all with focal alpha 0.875, gamma 2.0,
+lr 0.001 (`scripts/run_tuned_final.sh` and
+`scripts/run_centroid_experiments.sh`). Every run's exact settings are in
+`results/final_dr25/seedXX/checkpoints/*_resolved_config.json`. Compare rows
+within this table; the locked global + local model was retrained here so the
+comparison is like for like.
+
+| Model | PR-AUC | ROC-AUC | Accuracy | Balanced accuracy | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Locked global + local (retrained) | 0.7940 +/- 0.0265 | 0.9435 +/- 0.0037 | 0.9389 +/- 0.0074 | 0.8456 +/- 0.0078 | 0.7592 +/- 0.0662 | 0.7231 +/- 0.0266 | 0.7389 +/- 0.0173 |
+| Global + local + centroid | 0.8653 +/- 0.0023 | 0.9549 +/- 0.0034 | 0.9579 +/- 0.0032 | 0.8696 +/- 0.0308 | 0.8775 +/- 0.0302 | 0.7538 +/- 0.0671 | 0.8090 +/- 0.0245 |
+| All views + seven scalars (cross-attention) | 0.8475 +/- 0.0126 | 0.9645 +/- 0.0024 | 0.9432 +/- 0.0048 | 0.8502 +/- 0.0029 | 0.7817 +/- 0.0385 | 0.7282 +/- 0.0089 | 0.7536 +/- 0.0147 |
+| All views + seven scalars + centroid (cross-attention) | 0.8907 +/- 0.0029 | 0.9664 +/- 0.0025 | 0.9615 +/- 0.0037 | 0.8872 +/- 0.0197 | 0.8793 +/- 0.0545 | 0.7897 +/- 0.0470 | 0.8302 +/- 0.0135 |
+
+The retrained locked model is within run-to-run variation of the pre-locked
+row above (PR-AUC 0.7940 vs 0.8026). An earlier cross-attention run, whose
+training command was not recorded, reported PR-AUC 0.8636 +/- 0.0161 and
+F1 0.7825 +/- 0.0043; its metric files were replaced by this recorded rerun.
+
+False positives on the test set (from
+`results/final_dr25/final_analysis/false_positives_by_flag_and_model.csv`;
+the test set holds 481 false-positive events, 90 of them centroid-offset
+flagged):
+
+| Model | False positives (seeds 42/43/44) | Centroid-offset false positives |
+|---|---|---|
+| Locked global + local (retrained) | 17 / 20 / 9 | 12 / 10 / 7 |
+| Global + local + centroid | 5 / 10 / 6 | 2 / 4 / 3 |
+| All views + seven scalars (cross-attention) | 16 / 14 / 10 | 11 / 10 / 6 |
+| All views + seven scalars + centroid (cross-attention) | 4 / 6 / 12 | 2 / 3 / 3 |
+
+Caveats: the centroid branch was motivated by the test-set error analysis of
+the locked model, so these are post-lock follow-up experiments rather than a
+validation-selected replacement for the primary model. Robovetter's own
+centroid-offset test uses the same flux-weighted centroids, so part of the gain
+reflects the network learning that diagnostic. Three seeds on one split with
+65 test planet candidates is a small sample.
 
 ---
 

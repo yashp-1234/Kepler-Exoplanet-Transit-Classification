@@ -1,0 +1,99 @@
+{
+  "model": {
+    "variant": "all_views_scalar_cross_attn",
+    "feature_dim": 64,
+    "hidden_dim": 128,
+    "dropout": 0.3
+  },
+  "training": {
+    "epochs": 100,
+    "batch_size": 64,
+    "lr": 0.001,
+    "weight_decay": 0.0001,
+    "patience": 15,
+    "loss": "focal",
+    "focal_gamma": 2.0,
+    "focal_alpha": 0.875,
+    "seed": 44,
+    "split_seed": 42,
+    "eval_every": 1,
+    "num_workers": 0,
+    "device": "cuda",
+    "approach": 4,
+    "yaml_training": {
+      "epochs": 100,
+      "batch_size": 64,
+      "lr": 0.001,
+      "weight_decay": 0.0001,
+      "patience": 15,
+      "loss": "focal",
+      "focal_gamma": 2.0,
+      "focal_alpha": 0.875,
+      "eval_every": 1,
+      "split_seed": 42
+    },
+    "device_resolved": "cuda"
+  },
+  "yaml": {
+    "model": {
+      "variant": "global_local",
+      "feature_dim": 64,
+      "hidden_dim": 128,
+      "dropout": 0.3
+    },
+    "training": {
+      "epochs": 100,
+      "batch_size": 64,
+      "lr": 0.001,
+      "weight_decay": 0.0001,
+      "patience": 15,
+      "loss": "focal",
+      "focal_gamma": 2.0,
+      "focal_alpha": 0.875,
+      "eval_every": 1,
+      "split_seed": 42
+    }
+  },
+  "config_path": "configs/final_tuned_global_local.yaml",
+  "processed_dir": "data/processed/dr25_final",
+  "results_dir": "results/final_dr25/seed44",
+  "scalar_preprocessing": {
+    "medians": [
+      1.257968783378601,
+      0.684531182050705,
+      294.25,
+      8.858999729156494,
+      2.5234999656677246,
+      818.5,
+      1.184999942779541
+    ],
+    "means": [
+      1.2805194843262206,
+      0.7064975993837399,
+      6379.508292396344,
+      124.55497146484016,
+      11.823638942950002,
+      1206.4168879078552,
+      2.755937707563725
+    ],
+    "scales": [
+      1.0361376620007814,
+      0.38836089605654267,
+      32572.71596893835,
+      745.1586161541483,
+      83.5115277840299,
+      1088.1892575063714,
+      12.493380065964413
+    ],
+    "feature_names": [
+      "log_period",
+      "log_duration",
+      "depth",
+      "model_snr",
+      "planet_radius",
+      "equilibrium_temperature",
+      "stellar_radius"
+    ],
+    "fit_partition": "train only"
+  }
+}

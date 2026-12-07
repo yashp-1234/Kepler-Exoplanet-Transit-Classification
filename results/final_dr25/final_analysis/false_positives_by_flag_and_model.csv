@@ -1,0 +1,13 @@
+model,run_name,seed,false_positives,not_transit_like_false_positives,not_transit_like_negatives_in_test,stellar_eclipse_false_positives,stellar_eclipse_negatives_in_test,centroid_offset_false_positives,centroid_offset_negatives_in_test,ephemeris_match_false_positives,ephemeris_match_negatives_in_test
+locked_global_local,tuned_global_local_a0875_g20_lr0001,42,17,4,426,4,59,12,90,5,38
+locked_global_local,tuned_global_local_a0875_g20_lr0001,43,20,8,426,5,59,10,90,3,38
+locked_global_local,tuned_global_local_a0875_g20_lr0001,44,9,3,426,0,59,7,90,2,38
+global_local_centroid,controlled_global_local_centroid,42,5,1,426,3,59,2,90,2,38
+global_local_centroid,controlled_global_local_centroid,43,10,3,426,3,59,4,90,2,38
+global_local_centroid,controlled_global_local_centroid,44,6,0,426,3,59,3,90,2,38
+all_views_scalar_cross_attn,controlled_all_views_scalar_cross_attn,42,16,4,426,6,59,11,90,6,38
+all_views_scalar_cross_attn,controlled_all_views_scalar_cross_attn,43,14,2,426,2,59,10,90,3,38
+all_views_scalar_cross_attn,controlled_all_views_scalar_cross_attn,44,10,3,426,1,59,6,90,1,38
+all_views_scalar_centroid_cross_attn,controlled_all_views_scalar_centroid_cross_attn,42,4,0,426,1,59,2,90,1,38
+all_views_scalar_centroid_cross_attn,controlled_all_views_scalar_centroid_cross_attn,43,6,3,426,1,59,3,90,2,38
+all_views_scalar_centroid_cross_attn,controlled_all_views_scalar_centroid_cross_attn,44,12,5,426,4,59,3,90,3,38
